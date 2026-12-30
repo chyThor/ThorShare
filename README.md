@@ -3,8 +3,8 @@
   <h1>ThorShare · 华为分享</h1>
   <p><strong>手机上点「分享」，电脑上点「接收」。</strong></p>
   <p>一款常驻 Windows 托盘的开源工具，让电脑和支持华为分享的手机、平板在局域网里互传文件。</p>
-  <p><a href="https://github.com/chyThor/ThorShare/releases/download/v1.7.0/ThorShare-1.7.0-win-x64.zip"><strong>下载 Windows x64 便携版</strong></a>　·　<a href="https://github.com/chyThor/ThorShare/releases/tag/v1.7.0">v1.7.0 发布说明</a>　·　<a href="docs/BUILD.md">从源码构建</a></p>
-  <img src="docs/light-home.png" width="47%" alt="浅色托盘面板，同时使用以太网和 Wi-Fi">
+  <p><a href="https://github.com/chyThor/ThorShare/releases/download/v1.7.1/ThorShare-1.7.1-win-x64.zip"><strong>下载 Windows x64 便携版</strong></a>　·　<a href="https://github.com/chyThor/ThorShare/releases/tag/v1.7.1">v1.7.1 发布说明</a>　·　<a href="docs/BUILD.md">从源码构建</a></p>
+  <img src="docs/light-home.png" width="47%" alt="浅色托盘面板，已在有线、Wi-Fi 和移动热点上监听">
   <img src="docs/dark-visibility.png" width="47%" alt="深色面板，当前仅分享过的设备可见">
 </div>
 
@@ -12,7 +12,11 @@
 
 平时只有任务栏右下角的一枚图标。点开它，就能发文件、打开收件文件夹，或者决定哪些设备能发现这台电脑。原生 Win32 托盘和桌面面板跟随 Windows 深浅色与屏幕缩放。手机端直接使用系统里的「华为分享」，不用另装应用。
 
-**1.7 自动查找局域网设备。** 电脑插着网线、连着 Wi-Fi，或两者同时在线，都不用选网卡、填地址。程序分别在可用的有线和无线网络里查找设备。搜索时切换到另一个可用网络，程序会保留已选文件，请重新选择目标设备。
+**自动查找局域网设备。** 插网线、连 Wi-Fi 或开启 Windows 移动热点后，程序会在可用的网络中分别查找设备。多个网络同时在线时，设备地址旁会显示实际使用的连接。发送前如果连接发生变化，需要重新选一次设备。
+
+**v1.7.1 支持电脑开热点、手机加入。** 实测电脑能把图片发到手机，手机也能把原图发回电脑。修复了部分手机回传时，电脑确认接收后却没有保存文件的问题。
+
+**手机开热点、电脑加入尚未跑通。** 在本次测试的手机上，电脑能连上热点，双方在华为分享中找不到彼此。建议改用电脑开热点，或让两端接入允许设备互访的同一局域网。[查看网络条件和排查办法](docs/USAGE.md)
 
 ### 把电脑上的文件发到手机
 
@@ -36,7 +40,7 @@
 
 ## 第一次使用
 
-1. 在 Windows 10 / 11 x64 上解压[便携包](https://github.com/chyThor/ThorShare/releases/download/v1.7.0/ThorShare-1.7.0-win-x64.zip)到自己可写的固定目录。保留整个目录。程序使用 .NET Framework 4.8，当前发布包未做代码签名。
+1. 在 Windows 10 / 11 x64 上解压[便携包](https://github.com/chyThor/ThorShare/releases/download/v1.7.1/ThorShare-1.7.1-win-x64.zip)到自己可写的固定目录。保留整个目录。程序使用 .NET Framework 4.8，当前发布包未做代码签名。
 2. 双击 `bin\ThorDesk.exe`。首次启动只显示托盘图标，可能在右下角的「∧」里。再次启动也可以打开面板。
 3. 手机开启「华为分享」。第一次收发时，程序会请求 Windows 防火墙授权。确认后，切换网络无需重新设置。建议先在可信的家庭网络中试传一张照片。
 
@@ -44,10 +48,10 @@
 
 ## 使用范围
 
-- **网络**　支持有线和 Wi-Fi 实体网卡的 IPv4 直连子网。同一路由器下，有线电脑可以和无线手机互传，前提是路由器允许设备互访。访客隔离、不同网段或禁止广播都可能导致找不到设备。
+- **网络**　支持以太网、Wi-Fi 和 Windows 移动热点的直连 IPv4 子网。同一路由器下，有线电脑和无线手机需要能互访。访客隔离、不同网段或禁止广播都可能导致找不到设备。程序不会自动打开热点，也不会搜索 VPN 隧道或虚拟机内网。
 - **文件**　每批最多 100 个文件、合计 2 GiB。接收前能看到对方地址、数量和总大小，文件名在保存后显示。只接受自己发起或已经核对过的传输。
-- **缩略图**　手机接收前的卡片仍可能显示通用图标或问号。电脑端也没有接收前的图片预览。
-- **兼容性**　开发期间测试过手机发图片到电脑，以及电脑发图片和 PDF 到手机。1.7 的双网卡分发、切网逻辑和文件收发经过本机测试，尚未用手机逐条验证有线与无线两条路径。
+- **接收前的图标**　用 1.6 版发给同一台鸿蒙手机时，JPG 显示绿色图片图标，PDF 和 DOCX 显示白色问号。PDF 接收后可以打开。不同版本的手机可能显示不同。电脑端也没有接收前的图片预览。
+- **验证范围**　普通 Wi-Fi 下曾用手机双向传图、接收 PDF。此次在 Windows 移动热点上使用独立测试程序验证了设备发现与图片往返，回传文件与原图逐字节一致。有线网络在本机完成了网卡识别和模拟收发，尚未单独做有线到手机的实测。
 
 [网络权限、隐私与卸载](docs/USAGE.md) · [构建与测试](docs/BUILD.md) · [反馈问题](https://github.com/chyThor/ThorShare/issues)
 

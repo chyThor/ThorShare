@@ -33,6 +33,9 @@ if($LASTEXITCODE){throw 'Loopback failed'}
 $sha=(Get-FileHash staging/ThorReceiver.exe).Hash
 ('static class BuildHash{public const string Value="'+$sha+'";}')|Set-Content staging/BuildHash.cs
 $flags=@('/resource:src/categories.txt,Thor.Categories','/nologo','/optimize+','/target:winexe','/platform:x64','/utf8output','/codepage:65001','/r:System.Management.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:System.dll','/r:System.Core.dll')
+$winmd=Join-Path $kits "UnionMetadata\$ver\Windows.winmd"
+if(!(Test-Path -LiteralPath $winmd)){throw 'Windows SDK metadata missing. Install the Windows 10 or 11 SDK.'}
+$flags+=@("/r:$winmd",'/r:System.Runtime.dll','/r:System.Runtime.WindowsRuntime.dll')
 $src=@('staging/BuildHash.cs')+@(Get-ChildItem src/*.cs | ForEach-Object FullName)
 & $compiler @flags /out:staging/ExportIcon.exe tests/Icons.cs src/ShareMark.cs
 if($LASTEXITCODE){throw 'Icon build failed'}

@@ -8,22 +8,35 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Windows.Forms;
+using Windows.Networking.NetworkOperators;
+using Windows.Security.Authorization.AppCapabilityAccess;
+using Connectivity=Windows.Networking.Connectivity;
 
-[assembly:System.Reflection.AssemblyVersion("1.7.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("1.7.0.0")]
+[assembly:System.Reflection.AssemblyVersion("1.7.1.0")]
+[assembly:System.Reflection.AssemblyFileVersion("1.7.1.0")]
 [assembly:System.Reflection.AssemblyCopyright("Copyright (C) 2026 chyThor and ThorShare contributors")]
 
 internal static partial class Host {
     internal sealed class Link {
         public string Adapter, Address;
         public int Prefix;
-        public bool Wifi;
+        public bool Wifi, Hotspot;
+        internal Guid NetworkId;
         public string Cidr => Address+"/"+Prefix;
-        public string Key => Adapter+"|"+Cidr;
+        public string Key => Adapter+"|"+Cidr+(Hotspot?"|hotspot":"");
+        // A network can change while the adapter, address and prefix stay
+        // identical. Windows can also report a profile late or momentarily
+        // omit it. Retain the first known identity for this live binding only.
+        internal bool MatchesNetwork(Link current){
+            if(current==null||current.Key!=Key)return false;
+            if(NetworkId==Guid.Empty)NetworkId=current.NetworkId;
+            return current.NetworkId==Guid.Empty||NetworkId==current.NetworkId;
+        }
     }
     internal static int PrefixLength(IPAddress address,IPAddress mask){
-        if(address.AddressFamily!=AddressFamily.InterNetwork || mask==null)return 0;
+        if(address?.AddressFamily!=AddressFamily.InterNetwork || mask?.AddressFamily!=AddressFamily.InterNetwork)return 0;
         var a=address.GetAddressBytes();var m=mask.GetAddressBytes();
         if(a[0]==0 || a[0]>=224 || a[0]==127 || (a[0]==169 && a[1]==254))return 0;
         int bits=0;bool zero=false,network=true,broadcast=true;
@@ -38,34 +51,150 @@ internal static partial class Host {
         }
         return bits>=8 && bits<=30 && !network && !broadcast?bits:0;
     }
-    // Intersect Windows' physical adapter list with current preferred unicast addresses.
+    // Use the Windows driver class, never a localized connection name or a device-specific ID.
+    internal enum AdapterRole { Ignore, Ethernet, Wifi, HotspotCandidate }
+    internal static AdapterRole Role(int type,bool hardware,bool isVirtual,bool hidden,string component,string pnp){
+        if(hardware&&!isVirtual&&!hidden)
+            return type==6?AdapterRole.Ethernet:type==71?AdapterRole.Wifi:AdapterRole.Ignore;
+        if(type!=71||hardware||!isVirtual)return AdapterRole.Ignore;
+        // The component is either a bare driver token or {class}\token.
+        // A PnP path can also contain a trailing instance ID. Ignore the instance.
+        bool WindowsWifi(string id){
+            var parts=(id??"").Split('\\');
+            if(parts.Length>1&&!Guid.TryParse(parts[0],out _))return false;
+            var token=parts.Length>1?parts[1]:parts[0];
+            return string.Equals(token,"vwifimp_wfd",StringComparison.OrdinalIgnoreCase)
+                ||string.Equals(token,"vwifimp_sap",StringComparison.OrdinalIgnoreCase);
+        }
+        return WindowsWifi(component)||WindowsWifi(pnp)
+            ?AdapterRole.HotspotCandidate:AdapterRole.Ignore;
+    }
+    internal static bool PrivatePrefix(IPAddress address,int bits){
+        if(address.AddressFamily!=AddressFamily.InterNetwork||bits<8||bits>30)return false;
+        var a=address.GetAddressBytes();
+        return a[0]==10 || (bits>=12&&a[0]==172&&a[1]>=16&&a[1]<=31)
+            || (bits>=16&&a[0]==192&&a[1]==168);
+    }
+    internal static Link LinkFor(AdapterRole role,Guid adapter,IPAddress address,IPAddress mask,bool gateway){
+        if(role==AdapterRole.Ignore)return null;
+        int bits=PrefixLength(address,mask);
+        bool hosted=role==AdapterRole.HotspotCandidate;
+        if(bits==0||hosted&&(gateway||!PrivatePrefix(address,bits)))return null;
+        return new Link{Adapter=adapter.ToString("D"),Address=address.ToString(),Prefix=bits,
+            Wifi=role!=AdapterRole.Ethernet,Hotspot=hosted};
+    }
+    // Check only. Never prompt for location access or change Windows settings.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool WifiControlAllowed(){
+        return AppCapability.Create("wiFiControl").CheckAccess()==AppCapabilityAccessStatus.Allowed;
+    }
+    // The OS, not an adapter's name or address, tells us whether it is hosting a hotspot.
+    // Enter this path only for a live Windows virtual Wi-Fi interface. No scan, configuration,
+    // client list, SSID or Wi-Fi credentials are needed.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool MobileHotspotOn(IReadOnlyList<Connectivity.ConnectionProfile> profiles){
+        // AppCapability was introduced in Windows 10 1903. Keep older WinRT projections lazy.
+        if(Windows.Foundation.Metadata.ApiInformation.IsTypePresent(
+            "Windows.Security.Authorization.AppCapabilityAccess.AppCapability")&&!WifiControlAllowed())return false;
+        foreach(var profile in profiles){
+            try{
+                if(profile.GetNetworkConnectivityLevel()==Connectivity.NetworkConnectivityLevel.None)continue;
+                var manager=NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                if(manager?.TetheringOperationalState==TetheringOperationalState.On)return true;
+            }catch(Exception){ /* A VPN or a policy-restricted profile may not support tethering. */ }
+        }
+        return false;
+    }
+    internal static Link[] SelectLinks(List<Link> candidates,Func<bool> hotspotOn){
+        var hosted=candidates.Where(n=>n.Hotspot).ToArray();
+        bool allowHost=false;
+        if(hosted.Length==1){
+            try{allowHost=hotspotOn();}
+            catch(Exception e){Log("mobile hotspot state: "+e.GetType().Name);}
+        }
+        // A duplicate address cannot be pinned to a unique interface. Fail closed.
+        return candidates.GroupBy(a=>a.Address).Where(g=>g.Count()==1).Select(g=>g.First())
+            .Where(a=>!a.Hotspot||allowHost).OrderBy(a=>a.Key,StringComparer.Ordinal).ToArray();
+    }
+    internal static void AssignNetworkIds(Link[] links,IEnumerable<(string Adapter,Guid Id)> ids){
+        var byAdapter=ids.Where(p=>p.Id!=Guid.Empty).ToLookup(p=>p.Adapter,p=>p.Id);
+        foreach(var link in links){
+            var unique=byAdapter[link.Adapter].Distinct().Take(2).ToArray();
+            link.NetworkId=unique.Length==1?unique[0]:Guid.Empty;
+        }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static Link[] WithNetworkProfiles(List<Link> candidates){
+        var profiles=Connectivity.NetworkInformation.GetConnectionProfiles();
+        var selected=SelectLinks(candidates,()=>MobileHotspotOn(profiles));
+        var adapters=new HashSet<string>(selected.Select(l=>l.Adapter));
+        var ids=new List<(string Adapter,Guid Id)>();
+        foreach(var profile in profiles){
+            try{
+                var adapter=profile.NetworkAdapter;
+                if(adapter==null)continue;
+                var id=adapter.NetworkAdapterId.ToString("D");
+                if(!adapters.Contains(id)||profile.GetNetworkConnectivityLevel()==Connectivity.NetworkConnectivityLevel.None)continue;
+                // NetworkItem identifies the connected network, not the NIC.
+                // Do not fetch names, SSIDs or credentials, or persist identifiers.
+                ids.Add((id,adapter.NetworkItem?.NetworkId??Guid.Empty));
+            }catch(Exception){ /* A profile can disappear during enumeration. */ }
+        }
+        AssignNetworkIds(selected,ids);
+        return selected;
+    }
+    internal static Dictionary<Guid,AdapterRole> AdapterRoles(){
+        var roles=new Dictionary<Guid,AdapterRole>();
+        using(var query=new ManagementObjectSearcher(@"root\StandardCimv2",
+            "SELECT InterfaceGuid, InterfaceType, HardwareInterface, Virtual, Hidden, ComponentID, PnPDeviceID FROM MSFT_NetAdapter WHERE InterfaceType = 6 OR InterfaceType = 71")){
+            // Windows marks its Wi-Fi Direct and SoftAP miniports NCF_HIDDEN.
+            // A WHERE Hidden=TRUE clause alone cannot make this WMI provider return them.
+            query.Options.Context.Add("IncludeHidden",true);
+            using(var rows=query.Get()){
+                foreach(ManagementObject row in rows)using(row){
+                    Guid id;
+                    if(!Guid.TryParse(row["InterfaceGuid"] as string,out id)
+                       ||!(row["HardwareInterface"] is bool hardware)||!(row["Virtual"] is bool virt)
+                       ||!(row["Hidden"] is bool hidden))continue;
+                    var role=Role(Convert.ToInt32(row["InterfaceType"]),hardware,virt,hidden,
+                        row["ComponentID"] as string,row["PnPDeviceID"] as string);
+                    if(role!=AdapterRole.Ignore)roles[id]=role;
+                }
+            }
+        }
+        return roles;
+    }
+    // Intersect the supported adapter classes with current preferred unicast addresses.
     public static Link[] Networks(){
         var links=new List<Link>();
         try {
-            var physical=new HashSet<Guid>();
-            using(var query=new ManagementObjectSearcher(@"root\StandardCimv2",
-                "SELECT InterfaceGuid FROM MSFT_NetAdapter WHERE HardwareInterface = TRUE AND Virtual = FALSE AND (InterfaceType = 6 OR InterfaceType = 71)"))
-            using(var rows=query.Get()){
-                foreach(ManagementObject row in rows)using(row){
-                    Guid id;if(Guid.TryParse((string)row["InterfaceGuid"],out id))physical.Add(id);
-                }
-            }
+            var roles=AdapterRoles();
             foreach(var n in NetworkInterface.GetAllNetworkInterfaces()){
-                Guid id;
-                if(n.OperationalStatus!=OperationalStatus.Up||!Guid.TryParse(n.Id,out id)||!physical.Contains(id))continue;
+                Guid id;AdapterRole role;
+                if(n.OperationalStatus!=OperationalStatus.Up||!Guid.TryParse(n.Id,out id)||!roles.TryGetValue(id,out role))continue;
                 try{
-                    foreach(var a in n.GetIPProperties().UnicastAddresses){
+                    var props=n.GetIPProperties();
+                    bool gateway=role==AdapterRole.HotspotCandidate&&props.GatewayAddresses.Any(
+                        g=>g.Address.AddressFamily==AddressFamily.InterNetwork&&!g.Address.Equals(IPAddress.Any));
+                    foreach(var a in props.UnicastAddresses){
                         if(a.Address.AddressFamily!=AddressFamily.InterNetwork||a.DuplicateAddressDetectionState!=DuplicateAddressDetectionState.Preferred)continue;
-                        int bits=PrefixLength(a.Address,a.IPv4Mask);
-                        if(bits>0)links.Add(new Link{Adapter=n.Id,Address=a.Address.ToString(),Prefix=bits,Wifi=n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211});
+                        var link=LinkFor(role,id,a.Address,a.IPv4Mask,gateway);
+                        if(link!=null)links.Add(link);
                     }
                 }catch(NetworkInformationException){continue;}
             }
         }catch(Exception e){Log("adapter query: "+e.GetType().Name);}
-        return links.GroupBy(a=>a.Address).Where(g=>g.Count()==1).Select(g=>g.First()).OrderBy(a=>a.Key,StringComparer.Ordinal).ToArray();
+        if(links.Count==0)return Array.Empty<Link>();
+        try{return WithNetworkProfiles(links);}
+        catch(Exception){
+            // An optional WinRT query must not disable ordinary wired or Wi-Fi links.
+            return SelectLinks(links,()=>false);
+        }
     }
     public static string LabelFor(Link[] links){
-        bool wifi=links.Any(a=>a.Wifi),wired=links.Any(a=>!a.Wifi);
+        bool wifi=links.Any(a=>a.Wifi&&!a.Hotspot),wired=links.Any(a=>!a.Wifi);
+        if(links.Any(a=>a.Hotspot))
+            return wifi&&wired?"有线、Wi-Fi、热点":wifi?"Wi-Fi + 热点":wired?"有线 + 热点":"移动热点";
         return wifi&&wired?"以太网 + Wi-Fi":wifi?"Wi-Fi":wired?"以太网":"等待网络";
     }
     public static bool NetworkOK(){return Networks().Length>0;}
@@ -127,7 +256,7 @@ internal static partial class Host {
     }
     public static bool EnsureAccess(){
         if(RulesOK())return true;
-        if(MessageBox.Show("允许在有线和 Wi-Fi 局域网查找设备并收发文件？\n\nWindows 将请求一次管理员授权，仅为本目录的传输程序添加本地子网规则。请在可信网络使用。","Thor 华为分享",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return false;
+        if(MessageBox.Show("允许在有线、Wi-Fi 和本机移动热点内查找设备并收发文件？\n\nWindows 将请求一次管理员授权，仅为本目录的传输程序添加本地子网规则。请确认这些网络均可信。","Thor 华为分享",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return false;
         try{
             using(var proc=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--install-firewall"){UseShellExecute=true,Verb="runas"})){
                 proc.WaitForExit();return proc.ExitCode==0&&RulesOK();

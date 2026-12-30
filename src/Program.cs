@@ -22,11 +22,13 @@ partial class Desk:Form {
     string ConfigFile=>Path.Combine(settingsRoot,"folder.txt");
     string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),"华为分享");
     bool wanted, sleeping;
+    bool waitingForLink;
     int failures;
     string NameFile=>Path.Combine(settingsRoot,"name.txt");
     string device="Thor";
     DateTime ack,started;
     readonly Timer retry=new Timer();
+    readonly Timer linkChange=new Timer{Interval=350};
     string detail="", job="", peer="", ip="", last="", reason="";
     string screen="home";
     int count=1, left,port;
@@ -105,7 +107,16 @@ partial class Desk:Form {
         Host.Log("panel "+Process.GetCurrentProcess().Id+" "+Host.Integrity()+" admin="+Host.Admin);
         LoadSettings();Theme(IsNight());InitSender();InitVisibility();SystemEvents.UserPreferenceChanged+=PreferenceChanged;
         using(var k=Registry.CurrentUser.OpenSubKey(RunKey)) startup=k?.GetValue(Entry) as string==RunCmd;
-        NetworkChange.NetworkAddressChanged+=(s,e)=>Post(CheckNetwork);
+        // Windows can send several address events while bringing up one hotspot.
+        // Coalesce the burst without postponing the first check indefinitely.
+        NetworkChange.NetworkAddressChanged+=(s,e)=>Post(QueueLinkCheck);
+        linkChange.Tick+=(s,e)=>{
+            linkChange.Stop();
+            if(exiting||sleeping||!wanted||loop)return;
+            if(worker!=null){CheckNetwork();return;}
+            // Do not bypass backoff after a worker fault, only while offline.
+            if(waitingForLink&&retry.Enabled)Start();
+        };
         SystemEvents.PowerModeChanged+=(s,e)=>{Post(()=>{
             if(e.Mode==PowerModes.Suspend){sleeping=true;if(wanted)Retry("电脑休眠，等待恢复");}
             if(e.Mode==PowerModes.Resume){sleeping=false;if(wanted){failures=0;Retry("正在恢复接收");}}
@@ -134,8 +145,22 @@ partial class Desk:Form {
     string linkLabel="等待网络";
     bool partialLinks;
     DateTime nextProbe;
+    // Do not drop an existing transfer just because another LAN (for example
+    // a mobile hotspot) came up. The worker is still bound only to the old
+    // addresses. Attach the new one on the next idle check. A lost or changed
+    // binding always requires a fresh worker, even during confirmation.
+    internal static bool CanKeepBindings(Host.Link[] previous,Host.Link[] current,bool busy){
+        if(previous.Length==0||current.Length<previous.Length)return false;
+        if(!busy&&current.Length!=previous.Length)return false;
+        var live=current.ToDictionary(n=>n.Key,StringComparer.Ordinal);
+        return previous.All(n=>live.TryGetValue(n.Key,out var now)&&n.MatchesNetwork(now));
+    }
     bool SameNetwork(){
-        return networks.Select(n=>n.Key).SequenceEqual(Host.Networks().Select(n=>n.Key));
+        return CanKeepBindings(networks,Host.Networks(),job!="");
+    }
+    void QueueLinkCheck(){
+        if(!loop&&!sleeping&&!exiting&&wanted&&(worker!=null||waitingForLink)&&!linkChange.Enabled)
+            linkChange.Start();
     }
     void CheckNetwork(){
         if(loop||worker==null||exiting)return;
@@ -188,11 +213,11 @@ partial class Desk:Form {
         if(worker!=null)return;
         if(!txOnly&&choice=="hidden")BeginPublic();
         if(!txOnly&&choice=="all"&&TimeLeft==0)ExpireVisibility();
-        wanted=true;retry.Stop();detail="";screen="home";
+        wanted=true;waitingForLink=false;retry.Stop();detail="";screen="home";
         try{
             if(!loop){
                 networks=Host.Networks();
-                if(networks.Length==0){Retry("等待以太网或 Wi-Fi");return;}
+                if(networks.Length==0){waitingForLink=true;Retry("等待有线、Wi-Fi 或移动热点");return;}
             }
             partialLinks=false;
             if(!loop&&!Host.RulesOK()){Stop("接收权限不匹配，请检查专用规则");return;}
@@ -213,9 +238,9 @@ partial class Desk:Form {
             worker=p;started=ack=DateTime.UtcNow;p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();pulse.Start();Status();Host.Log("worker "+p.Id);
         }catch(Exception e){Host.Log(e.ToString());Stop("无法启动，请检查目录和接收程序");}
     }
-    void Stop(string message){choice="hidden";visibilityTimer.Stop();wanted=false;failures=0;retry.Stop();Drop(message);}
+    void Stop(string message){choice="hidden";visibilityTimer.Stop();wanted=false;waitingForLink=false;failures=0;retry.Stop();Drop(message);}
     void Drop(string message){
-        clock.Stop();pulse.Stop();close.Stop();editor.Visible=false;
+        clock.Stop();pulse.Stop();linkChange.Stop();close.Stop();editor.Visible=false;
         var p=worker;worker=null;ready=false;applied="hidden";job="";screen="home";detail=message;
         if(p!=null){
             try{if(!p.HasExited){p.StandardInput.Close();if(!p.WaitForExit(2600)){p.Kill();p.WaitForExit(1000);}}}catch(Exception e){Host.Log(e.Message);}
@@ -254,7 +279,7 @@ partial class Desk:Form {
                 ready=true;Configure(scanning);Status();Host.Log("ready links="+bound.Length);break;
             case "asked":
                 if(!activeUserSession||!Listening||job!=""||choosing){Send(new {@do="answer",id,accept=false});return;}
-                if(InPicker)EndSearch();close.Stop();job=id;peer=Clean(S("sender"));ip=S("ip");total=Convert.ToInt64(v["total"]);done=0;
+                if(InPicker)EndSearch();close.Stop();job=id;peer=Clean(S("sender"));ip=PeerPath(S("local"),S("ip"));total=Convert.ToInt64(v["total"]);done=0;
                 count=((System.Collections.ICollection)v["files"]).Count;screen="ask";
                 if(count<1||count>100||total<0||total>2147483648L){Answer(false);return;}
                 left=35;deadline=DateTime.UtcNow.AddSeconds(left);clock.Start();OpenPanel(true);

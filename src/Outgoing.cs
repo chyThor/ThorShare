@@ -9,7 +9,15 @@ using System.Windows.Forms;
 using System.Diagnostics;
 using Timer=System.Windows.Forms.Timer;
 partial class Desk {
-    sealed class Nearby { public string Id,Name,Address,Kind; public int Port; }
+    sealed class Nearby { public string Id,Name,Address,Kind,Local; public int Port; }
+    // Show the actual incoming interface in a multi-network session. A PC
+    // connected to a phone hotspot is a Wi-Fi client, just like on a router.
+    string PeerPath(string local,string remote){
+        var route=networks.FirstOrDefault(n=>n.Address==local);
+        if(route==null||networks.Length<2)return remote;
+        var via=route.Hotspot?"移动热点":route.Wifi?"Wi-Fi":"有线";
+        return via+"  ·  "+remote;
+    }
     readonly List<Nearby> nearby=new List<Nearby>();
     readonly List<FileStream> held=new List<FileStream>();
     bool txOnly,scanning,txCancel;
@@ -51,7 +59,7 @@ partial class Desk {
     }
     void PickFiles(){
         if(job!=""||choosing||exiting)return;
-        if(!Host.NetworkOK()){detail="请连接以太网或 Wi-Fi";Invalidate();return;}
+        if(!Host.NetworkOK()){detail="请连接有线、Wi-Fi 或移动热点";Invalidate();return;}
         if(!AccessForUserAction()){detail="未获得局域网权限";Invalidate();return;}
         choosing=true;detail="";
         try{
@@ -92,7 +100,7 @@ partial class Desk {
         job="tx-"+Guid.NewGuid().ToString("N");
         txLabel="正在连接";done=0;screen="sending";peer=dst.Name;ip=dst.Address;
         Host.Log("send request count="+count+" bytes="+total);
-        Send(new {@do="send",id=job,peer=dst.Id,ip=dst.Address,port=dst.Port,paths=selectedFiles,total});
+        Send(new {@do="send",id=job,peer=dst.Id,local=dst.Local,ip=dst.Address,port=dst.Port,paths=selectedFiles,total});
     }
     bool SenderEvent(Dictionary<string,object> v){
         string S(string k)=>v.ContainsKey(k)?Convert.ToString(v[k]):"";
@@ -101,12 +109,13 @@ partial class Desk {
             case "contacts":contactCount=Convert.ToInt32(v["count"]);Invalidate();return true;
             case "peer":
                 if(!InPicker||!scanning)return true;
-                var entry=new Nearby{Id=id,Name=Clean(S("name")),Address=S("ip"),Kind=S("kind"),Port=Convert.ToInt32(v["port"])};
+                var entry=new Nearby{Id=id,Name=Clean(S("name")),Address=S("ip"),Local=S("local"),Kind=S("kind"),Port=Convert.ToInt32(v["port"])};
+                if(!loop&&!networks.Any(n=>n.Address==entry.Local))return true;
                 int i=nearby.FindIndex(o=>o.Id==id);
                 if(i>=0){
                     var old=nearby[i];
-                    if(screen=="confirm"&&id==selectedPeer&&(old.Name!=entry.Name||old.Port!=entry.Port||old.Address!=entry.Address)){
-                        screen="devices";txHint="设备信息已变化，请重新选择";
+                    if(screen=="confirm"&&id==selectedPeer&&(old.Name!=entry.Name||old.Port!=entry.Port||old.Address!=entry.Address||old.Local!=entry.Local)){
+                        screen="devices";selectedPeer="";txHint=old.Local!=entry.Local?"连接已变化，请重新选择设备":"设备信息已变化，请重新选择";
                     }
                     nearby[i]=entry;
                 }else if(nearby.Count<64)nearby.Add(entry);
@@ -206,7 +215,7 @@ partial class Desk {
                     var dst=nearby[page*2+n];int y=150+61*n;string k="dst|"+dst.Id;
                     Fill(g,hover==k?Hover:Paper,16,y,328,55,15);
                     Glyph(g,dst.Kind=="tablet"?"tablet":"phone",30,y+15,24,Blue);
-                    Label(g,dst.Name,65,y+4,247,14,Ink,true);Label(g,dst.Address,65,y+25,235,12,Sub);
+                    Label(g,dst.Name,65,y+4,247,14,Ink,true);Label(g,PeerPath(dst.Local,dst.Address),65,y+25,235,12,Sub);
                     Glyph(g,"arrow",308,y+18,17,Sub);Hit(k,16,y,328,55);
                 }
             }else{
@@ -214,7 +223,7 @@ partial class Desk {
                 if(dst==null)return;
                 Label(g,"发送到",18,121,324,13,Sub,false,true);
                 Label(g,dst.Name,18,146,324,17,Ink,true,true);
-                Label(g,dst.Address,18,173,324,13,Sub,false,true);
+                Label(g,PeerPath(dst.Local,dst.Address),18,173,324,13,Sub,false,true);
                 Button(g,"pickback","返回",18,221,155,false);Button(g,"go","发送",187,221,155,true);
             }
         }else{

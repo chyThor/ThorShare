@@ -4,8 +4,8 @@
 103 ICON "../previews/TrayOffLight.ico"
 104 ICON "../previews/TrayOnLight.ico"
 1 VERSIONINFO
- FILEVERSION 1,7,0,0
- PRODUCTVERSION 1,7,0,0
+ FILEVERSION 1,7,1,0
+ PRODUCTVERSION 1,7,1,0
  FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -16,7 +16,8 @@ BEGIN
     VALUE "LegalCopyright", "Copyright (C) 2026 chyThor and ThorShare contributors"
     VALUE "ProductName", "Thor 华为分享"
     VALUE "OriginalFilename", "ThorDesk.exe"
-    VALUE "FileVersion", "1.7.0"
+    VALUE "FileVersion", "1.7.1"
+    VALUE "ProductVersion", "1.7.1"
   END
  END
  BLOCK "VarFileInfo"

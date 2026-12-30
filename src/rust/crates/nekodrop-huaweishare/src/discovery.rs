@@ -200,6 +200,39 @@ pub fn acknowledge(id: [u8; 2]) -> [u8; 4] {
 mod tests {
     use super::*;
 
+    // A handset can be the hotspot gateway, its client or a client of a third
+    // access point. Parse the real discovery format in memory; no LAN I/O.
+    #[test]
+    fn hotspot_topologies_keep_discovery_on_the_correct_link() {
+        for (pc, phone, mask, broadcast) in [
+            ("192.0.2.206", "192.0.2.193", 28, "192.0.2.207"),
+            ("198.51.100.129", "198.51.100.187", 26, "198.51.100.191"),
+            ("203.0.113.58", "203.0.113.59", 29, "203.0.113.63"),
+        ] {
+            let net = Net { address: pc.parse().unwrap(), prefix: mask };
+            let source: Ipv4Addr = phone.parse().unwrap();
+            assert_eq!(net.broadcast().to_string(), broadcast);
+            let mut data = advertise(source, 38790, "TEST-ONLY", "Phone", true);
+            let payload = data.iter().enumerate().skip(6).find(|(_, b)| **b == 255).unwrap().0 + 1;
+            let mut record: Value = serde_json::from_slice(&data[payload..]).unwrap();
+            record["type"] = json!(14);
+            record["extendServiceData"] = json!("");
+            data.truncate(payload);
+            data.extend(json(&record));
+            let ad = parse(&data, source, &net).unwrap();
+            assert_eq!((ad.peer.host, ad.peer.kind), (source, "phone"));
+            assert!(parse(&data, net.address, &net).is_err());
+            assert!(parse(&data, net.broadcast(), &net).is_err());
+            // A second adapter must not be used for this packet, nor can a
+            // different sender claim the advertised phone address.
+            let other = Net { address: "192.0.2.33".parse().unwrap(), prefix: 28 };
+            assert!(parse(&data, source, &other).is_err());
+            let mismatch = Ipv4Addr::from(u32::from(source) + 1);
+            assert!(net.admits(mismatch));
+            assert!(parse(&data, mismatch, &net).is_err());
+        }
+    }
+
     #[test]
     fn records_are_bound_to_their_sender() {
         let net = Net {

@@ -108,11 +108,16 @@ pub async fn read<R: AsyncRead + Unpin>(stream: &mut R) -> io::Result<Frame> {
     })
 }
 
-/// WLAN, AES-GCM, encrypted headers.
-fn settings() -> Vec<u8> {
+// OpenHarmony nstackx_dev.h: these are connection classes in an existing
+// session. Neither changes a Windows adapter nor initiates a Wi-Fi Direct link.
+const LINK_P2P: u16 = 1;
+const LINK_WLAN: u16 = 2;
+
+/// Echo the initiating phone's supported link class on the already bound TCP stream.
+fn settings(link: u16) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend(1472u16.to_be_bytes());
-    payload.extend(2u16.to_be_bytes());
+    payload.extend(link.to_be_bytes());
     for word in [1u32, 0, 0, 1472, 0x100] {
         payload.extend(word.to_be_bytes());
     }
@@ -122,19 +127,19 @@ fn settings() -> Vec<u8> {
     Frame::new(SETTINGS, 0, payload).pack()
 }
 
-fn check_settings(frame: &Frame) -> io::Result<()> {
+fn check_settings(frame: &Frame) -> io::Result<u16> {
     let p = &frame.payload;
-    let good = frame.kind == SETTINGS
-        && p.len() >= 100
-        && p[2..4] == [0, 2]
-        && p[22] & 1 != 0
-        && p[91] == 1
-        && p[99] & 1 != 0;
-    if good {
-        Ok(())
-    } else {
-        Err(bad("unsupported DFile settings"))
+    if frame.kind != SETTINGS || p.len() < 100 {
+        return Err(bad("invalid DFile settings frame"));
     }
+    let link = u16::from_be_bytes([p[2], p[3]]);
+    if !matches!(link, LINK_WLAN | LINK_P2P) {
+        return Err(bad(format!("unsupported DFile link {link}")));
+    }
+    if p[22] & 1 == 0 || p[91] != 1 || p[99] & 1 == 0 {
+        return Err(bad(format!("unsupported DFile protection settings for link {link}")));
+    }
+    Ok(link)
 }
 
 fn ids(payload: &[u8], count: usize) -> io::Result<Vec<u16>> {
@@ -207,7 +212,7 @@ impl Sender {
         stream.set_nodelay(true)?;
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::with_capacity(crate::tuning::size("huaweishare", "streamRead"), reader);
-        wire::write(&mut writer, &settings()).await?;
+        wire::write(&mut writer, &settings(LINK_WLAN)).await?;
         let answer = timeout(Duration::from_secs(4), read(&mut reader))
             .await
             .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))?;
@@ -398,9 +403,9 @@ impl Receiver {
         match frame.kind {
             HEARTBEAT => return Ok(None),
             SETTINGS if !self.agreed => {
-                check_settings(frame)?;
+                let link = check_settings(frame)?;
                 self.agreed = true;
-                out.extend(settings());
+                out.extend(settings(link));
                 return Ok(None);
             }
             HEADERS if self.agreed && preview_done && self.stored.is_none() => {
@@ -512,6 +517,36 @@ mod tests {
     use super::*;
 
     const KEY: Key = [9; 32];
+
+    #[test]
+    fn echo_only_known_file_link_classes_and_require_protected_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        for link in [LINK_WLAN, LINK_P2P, 0, 3, 256, u16::MAX] {
+            let message = settings(link);
+            let frame = Frame::new(SETTINGS, 0, message[8..].to_vec());
+            let mut receiver = Receiver::new(KEY, 1, 1);
+            let mut out = Vec::new();
+            let ret = receiver.handle(&frame, false, dir.path(), &mut out);
+            if matches!(link, LINK_WLAN | LINK_P2P) {
+                assert!(ret.unwrap().is_none());
+                assert!(receiver.agreed);
+                assert_eq!(out, message);
+                for pos in [22, 91, 99] {
+                    let mut bad = frame.clone();
+                    bad.payload[pos] = 0;
+                    let mut r = Receiver::new(KEY, 1, 1);
+                    let mut reply = Vec::new();
+                    assert!(r.handle(&bad, false, dir.path(), &mut reply).is_err());
+                    assert!(!r.agreed && reply.is_empty());
+                }
+                let mut truncated = frame.clone();
+                truncated.payload.truncate(99);
+                assert!(check_settings(&truncated).is_err());
+            } else {
+                assert!(ret.is_err() && out.is_empty() && !receiver.agreed);
+            }
+        }
+    }
 
     #[test]
     fn controls_and_chunks_are_bound_to_their_headers() {

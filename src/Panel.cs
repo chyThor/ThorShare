@@ -34,6 +34,23 @@ partial class Desk {
         using(var format=new StringFormat{Alignment=center?StringAlignment.Center:StringAlignment.Near,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter})
             g.DrawString(text,f,b,new RectangleF(x,y,w,h),format);
     }
+    void ConnectionLabel(Graphics g){
+        if(!Listening){
+            Label(g,wanted?"等待局域网连接":"打开后所有人可见 10 分钟",85,96,159,12,Sub);
+            return;
+        }
+        // Keep the active networks visible even with a long, user-chosen name.
+        using(var font=new Font("Microsoft YaHei UI",12,GraphicsUnit.Pixel)){
+            const float available=159;
+            string suffix="·  "+linkLabel;
+            float reserved=(float)Math.Ceiling(g.MeasureString(suffix,font).Width)+2;
+            float wantedWidth=(float)Math.Ceiling(g.MeasureString(device,font).Width)+2;
+            float width=Math.Min(available-reserved,wantedWidth);
+            if(width<wantedWidth && width<48){Label(g,linkLabel,85,96,available,12,Sub);return;}
+            Label(g,device,85,96,width,12,Sub);
+            Label(g,suffix,85+width,96,available-width,12,Sub);
+        }
+    }
     static void Glyph(Graphics g,string id,float x,float y,float size,Color color){
         if(id=="share"){ShareMark.Draw(g,x,y,size,color);return;}
         var state=g.Save();g.TranslateTransform(x,y);g.ScaleTransform(size/24,size/24);
@@ -101,7 +118,7 @@ partial class Desk {
     protected override void OnMouseMove(MouseEventArgs e){
         base.OnMouseMove(e);string key=At(e.Location);
         if(key==hover)return;hover=key;Cursor=key==""?Cursors.Default:Cursors.Hand;
-        tip.SetToolTip(this,key=="visibility"?"选择可见范围":key=="folder"?Folder:key=="settings"?"设置":key=="close"?"收起":key=="exit"?"关闭接收并退出":"");Invalidate();
+        tip.SetToolTip(this,key=="visibility"?(Listening?device+" · "+linkLabel+"\n选择可见范围":"选择可见范围"):key=="folder"?Folder:key=="settings"?"设置":key=="close"?"收起":key=="exit"?"关闭接收并退出":"");Invalidate();
     }
     string down;
     protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)down=At(e.Location);base.OnMouseDown(e);}
@@ -159,7 +176,7 @@ partial class Desk {
             Fill(g,ready?Primary:Mist,30,76,44,44,22);Glyph(g,"share",39,85,26,ready?Color.White:Blue);
             string title=Listening?(choice=="all"?"所有人可见   "+Countdown:"仅分享过的设备可见"):wanted?(worker==null?"等待重连":"正在开启"):"不可见";
             Label(g,title,85,71,161,15,Ink,true);Glyph(g,"arrow",244,90,16,Sub);
-            Label(g,Listening?device+"  ·  "+(loop?"以太网 + Wi-Fi":linkLabel):wanted?"等待局域网连接":"打开后所有人可见 10 分钟",85,96,159,12,Sub);
+            ConnectionLabel(g);
             Switch(g,280,85,wanted,wanted&&!Listening);Hit("visibility",16,59,249,78);Hit("toggle",265,59,79,78);
             Fill(g,Paper,16,149,328,65,14);
             if(hover=="folder")Fill(g,Hover,16,149,250,65,14);

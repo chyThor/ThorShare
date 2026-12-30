@@ -79,7 +79,7 @@ impl Host {
             if count>100 || total>2_147_483_648 {emit("limit",json!({"id":id}));return false;}
             emit(
                 "asked",
-                json!({"id":id,"ip":phone,"sender":sender,"model":"Huawei","waits":true,"contact":false,"total":total,
+                json!({"id":id,"ip":phone,"local":self.net.address,"sender":sender,"model":"Huawei","waits":true,"contact":false,"total":total,
         "files":vec![json!({"name":"","type":""});count.min(999)]}),
             );
             matches!(timeout(Duration::from_secs(45), answer).await, Ok(Ok(true)))
@@ -189,6 +189,15 @@ async fn next_connection(links:&[Link],start:usize) -> io::Result<(usize,TcpStre
 
 fn keep_route(previous:Option<&(Peer,Instant,usize)>,route:usize)->bool{
     previous.is_some_and(|(_,last,i)|*i!=route && last.elapsed()<Duration::from_secs(6))
+}
+
+// The address comes from the local socket, never from a remote advert. If two
+// paths reach the same peer, a switch after confirmation needs a new selection.
+fn matches_selection(cmd:&Value,local:Ipv4Addr,links:usize)->bool {
+    match cmd.get("local") {
+        Some(value)=>value==&local.to_string(),
+        None=>links==1, // existing single-interface and loopback clients
+    }
 }
 
 fn commands() -> mpsc::Receiver<Value> {
@@ -313,7 +322,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 peers.insert("test".to_string(),(Peer{id:"test".into(),host:Ipv4Addr::LOCALHOST,port:n as u16,name:"本机回环".into(),brand:"test",kind:"phone",discovery_id:"".into()},Instant::now(),0));
                             }
                         }
-                        for (id,(p,last,_)) in &peers{if last.elapsed()<Duration::from_secs(18){show(id,p);}}
+                        for (id,(p,last,route)) in &peers{
+                            if last.elapsed()<Duration::from_secs(18){show(id,p,links[*route].host.net.address);}
+                        }
                     }
                     timer.reset_immediately();
                 }
@@ -324,6 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         looking&&Instant::now()<search_end&&last.elapsed()<Duration::from_secs(20)
                         &&matches!(peer.kind,"phone"|"tablet")&&peer.port>=1024
                         &&cmd["ip"]==peer.host.to_string()&&cmd["port"]==peer.port
+                        &&matches_selection(&cmd,links[*route].host.net.address,links.len())
                         &&(if test{peer.host==Ipv4Addr::LOCALHOST}else{links[*route].host.net.admits(peer.host)}))
                     else{emit("tx_end",json!({"id":id,"result":"gone"}));continue;};
                     let peer=p.clone();
@@ -431,7 +443,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Prefer the first responsive path when Ethernet and Wi-Fi see the same device.
             if keep_route(peers.get(&id),route){continue;}
             if !peers.contains_key(&id)&&peers.len()>=256{continue;}
-            if looking&&peers.get(&id).is_none_or(|(old,_,_)|old!=&ad.peer){show(&id,&ad.peer);}
+            if looking&&peers.get(&id).is_none_or(|(old,_,old_route)|old!=&ad.peer||*old_route!=route){
+                show(&id,&ad.peer,net.address);
+            }
             peers.insert(id,(ad.peer,Instant::now(),route));
         }
         }
@@ -442,23 +456,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = timeout(Duration::from_secs(2), transfers.join_next()).await;
     Ok(())
 }
-fn show(id: &str, p: &Peer) {
+fn show(id: &str, p: &Peer, local:Ipv4Addr) {
     if !matches!(p.kind,"phone"|"tablet")||p.port<1024{return;}
     emit(
         "peer",
-        json!({"id":id,"name":p.name,"ip":p.host,"port":p.port,"kind":p.kind,"model":format!("{} {}",p.brand,p.kind)}),
+        json!({"id":id,"name":p.name,"ip":p.host,"local":local,"port":p.port,"kind":p.kind,"model":format!("{} {}",p.brand,p.kind)}),
     );
 }
 
 #[cfg(test)]
 mod network_tests {
     use super::*;
+    #[test]
+    fn sending_uses_the_selected_interface_even_if_the_remote_address_is_unchanged(){
+        let cmd=json!({"local":"192.0.2.4"});
+        let a=Ipv4Addr::new(192,0,2,4);
+        let b=Ipv4Addr::new(192,0,2,5);
+        assert!(matches_selection(&cmd,a,3));
+        assert!(!matches_selection(&cmd,b,3));
+        assert!(!matches_selection(&cmd,b,1));
+        assert!(!matches_selection(&json!({}),a,2));
+        assert!(!matches_selection(&json!({"local":null}),a,1));
+        assert!(matches_selection(&json!({}),a,1));
+    }
     #[tokio::test]
     async fn dispatch_preserves_link_for_udp_and_tcp() {
         let local=Ipv4Addr::LOCALHOST;
         let me=Arc::new(Identity::generate().unwrap());
         let mut links=Vec::new();
-        for _ in 0..2 {
+        for _ in 0..3 {
             let listener=tokio::net::TcpListener::bind((local,0)).await.unwrap();
             let host=Arc::new(Host{me:me.clone(),name:"fixture".into(),folder:PathBuf::new(),
                 net:Net{address:local,prefix:24},port:listener.local_addr().unwrap().port(),contacts:None});
@@ -467,7 +493,7 @@ mod network_tests {
         }
         let remote=UdpSocket::bind((local,0)).await.unwrap();
         let mut buf=[0;64];
-        for i in [1,0,1] {
+        for i in [2,1,0,2,0,1] {
             remote.send_to(b"fixture",links[i].udp.local_addr().unwrap()).await.unwrap();
             let (index,len,addr)=timeout(Duration::from_secs(2),next_packet(&links,&mut buf,0)).await.unwrap().unwrap();
             assert_eq!((index,len,addr),(i,7,remote.local_addr().unwrap()));
