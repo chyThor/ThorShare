@@ -1,0 +1,26 @@
+100 ICON "../previews/Thor.ico"
+101 ICON "../previews/TrayOff.ico"
+102 ICON "../previews/TrayOn.ico"
+103 ICON "../previews/TrayOffLight.ico"
+104 ICON "../previews/TrayOnLight.ico"
+1 VERSIONINFO
+ FILEVERSION 1,7,0,0
+ PRODUCTVERSION 1,7,0,0
+ FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404B0"
+  BEGIN
+    VALUE "FileDescription", "Thor 华为分享"
+    VALUE "LegalCopyright", "Copyright (C) 2026 chyThor and ThorShare contributors"
+    VALUE "ProductName", "Thor 华为分享"
+    VALUE "OriginalFilename", "ThorDesk.exe"
+    VALUE "FileVersion", "1.7.0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x804, 1200
+ END
+END

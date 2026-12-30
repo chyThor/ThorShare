@@ -1,0 +1,7 @@
+图片 jpg jpeg jpe png heic heif avif webp gif bmp tif tiff dng
+视频 mp4 mov mkv avi 3gp m4v webm flv wmv mpg mpeg ts
+音频 mp3 flac wav aac ogg m4a wma amr opus
+文档 pdf txt md doc docx docm xls xlsx xlsm ppt pptx pptm csv odt ods odp rtf epub wps et dps
+压缩包 zip rar 7z gz tar bz2 xz tgz zst
+安装包 hap hsp app apk apks xapk aab msi msix appx msixbundle appxbundle dmg pkg deb rpm
+程序 exe com bat cmd ps1 sh vbs js
